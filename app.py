@@ -6,11 +6,6 @@
     3. Ask        - the RAG: question answering with citations, plus
                     find-in-document with real page-image highlighting
 
-Underlying pipeline (unchanged): upload PDF -> extract pages (Stage 2, OCR
-fallback Stage 5) -> chunk with positions (Stage 3A) -> embed with MiniLM
-(Stage 3B) -> semantic search (Stage 3C) -> grounded answer with citations
-(Stage 4C) via local Ollama (Step 4B). Edits always happen on a working copy;
-the AI refreshes from it automatically.
 
 Run with:  streamlit run app.py
 """
