@@ -7,9 +7,6 @@
                     find-in-document with real page-image highlighting
 
 
-Run with:  streamlit run app.py
-"""
-
 import difflib
 import re
 from pathlib import Path
