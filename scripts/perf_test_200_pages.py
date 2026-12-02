@@ -6,9 +6,7 @@ here (repeating placeholder sentences), so no "real document" is claimed.
 Run from the project root with:
     .venv\\Scripts\\python scripts/perf_test_200_pages.py
 
-It reports the real time for each stage:
-    PDF extraction -> chunking -> embedding -> one semantic search -> one RAG answer
-"""
+
 
 import json
 import sys
