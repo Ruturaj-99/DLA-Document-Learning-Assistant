@@ -3,7 +3,6 @@
 This is a tool, not a test and not a demo: all page content is generated
 here (repeating placeholder sentences), so no "real document" is claimed.
 
-Run from the project root with:
 
 
 
