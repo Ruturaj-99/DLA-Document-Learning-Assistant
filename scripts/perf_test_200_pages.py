@@ -1,8 +1,3 @@
-"""Performance benchmark: a SYNTHETIC 200-page PDF through the whole pipeline.
-
-This is a tool, not a test and not a demo: all page content is generated
-
-
 import json
 import sys
 import time
