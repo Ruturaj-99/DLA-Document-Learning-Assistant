@@ -68,7 +68,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from src.bm25 import BM25Index
-from src.embeddings import EmbeddedChunk, cosine_similarity, embed_question
+from src.embeddings import EmbeddedChunk, embed_question
 
 # --- Table-of-contents detection ------------------------------------------------
 # A TOC page pairs a "PARTICULARS ... PAGE NO." header with numbered entries
@@ -326,10 +326,13 @@ def search_chunks(
             candidates = without_toc
 
     # --- 1. Vector ranking (meaning) ----------------------------------------
+    # One matrix-vector product instead of a Python loop that rebuilt a
+    # numpy array for every chunk. Same dot-product meaning score (the
+    # stored vectors and the question vector are both normalised), but far
+    # less per-chunk overhead on large documents.
     question_vector = np.asarray(embed_question(question))
-    vector_scores = [
-        cosine_similarity(question_vector, chunk.vector) for chunk in candidates
-    ]
+    chunk_matrix = np.asarray([chunk.vector for chunk in candidates])
+    vector_scores = (chunk_matrix @ question_vector).tolist()
     vector_order = sorted(
         range(len(candidates)), key=lambda index: (-vector_scores[index], index)
     )

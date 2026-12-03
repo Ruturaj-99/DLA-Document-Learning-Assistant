@@ -9,16 +9,17 @@ Stage 7A: the app now has the three-tab structure the user asked for:
     3. Ask        - the RAG: question answering with citations, plus
                     find-in-document with real page-image highlighting
 
-Underlying pipeline (unchanged): upload PDF -> extract pages (Stage 2, OCR
-fallback Stage 5) -> chunk with positions (Stage 3A) -> embed with MiniLM
-(Stage 3B) -> semantic search (Stage 3C) -> grounded answer with citations
-(Stage 4C) via local Ollama (Step 4B). Edits always happen on a working copy;
-the AI refreshes from it automatically.
+Pipeline: upload -> read every page and OCR the scanned ones (Stages 2/5).
+Then, on the first question: chunk with positions (Stage 3A) -> embed with
+MiniLM (Stage 3B) -> semantic search (Stage 3C) -> grounded answer with
+citations (Stage 4C) via local Ollama (Step 4B) or BYOK. Edits happen on a
+working copy and the AI re-reads it on the next question.
 
 Run with:  streamlit run app.py
 """
 
 import difflib
+import hashlib
 import re
 from pathlib import Path
 
@@ -30,37 +31,15 @@ st.set_page_config(
     layout="wide",
 )
 
-from src.chunking import chunk_pages
-from src.comment_canvas import comment_canvas
-from src.document_search import find_word
-from src.drag_grid import drag_grid
-from src.embeddings import embed_chunks
+# Heavy modules are imported lazily, inside the features that need them:
+#   - torch / sentence-transformers (src.embeddings, src.qa, src.retrieval)
+#     load on the first question, not when the app starts;
+#   - text extraction + OCR run automatically when a PDF is uploaded;
+#   - chunking and embeddings start with the first question.
+# This keeps app startup and ordinary UI reruns cheap.
 from src.llm_providers import DEFAULT_MODELS, SUPPORTED_PROVIDERS, ask_openai_compatible
 from src.ollama import ask_ollama
-from src.ocr import ocr_page, page_needs_ocr
-from src.page_view import render_page_with_boxes, render_selectable_page_html
-from src.pdf_font_estimation import estimate_scanned_page_fonts
-from src.pdf_comments import (
-    add_pdf_comment,
-    delete_pdf_comment,
-    list_pdf_comments,
-    move_pdf_comment,
-    update_pdf_comment,
-)
-from src.pdf_editor import (
-    apply_page_order,
-    delete_pages,
-    insert_blank_page,
-    insert_pages_from,
-    move_page,
-    replace_text,
-    rotate_page,
-    save_text_layer,
-)
-from src.pdf_loader import extract_pdf_pages
-from src.qa import DEFAULT_MIN_SCORE, answer_question
-from src.quality import quality_report
-from src.retrieval import search_chunks
+
 
 st.title("Your PDF workspace")
 st.write(
@@ -88,33 +67,69 @@ REASON_HELP = {
         "example a serial number or a reliable count); the model reused a "
         "number from another place, so the reply was discarded for safety."
     ),
+    "instruction_leak": (
+        "The model started to repeat its protected instructions instead of "
+        "answering the document question, so that reply was withheld. Ask "
+        "the document question on its own and try again."
+    ),
 }
 
 # Tools dropdown entry that opens the pencil-driven comment flow.
 COMMENT_TOOL = "Add a comment"
 
 
-@st.cache_data  # heavy extraction runs once per document copy, not per click
-def cached_extract_pages(pdf_bytes: bytes):
-    """Pipeline step 1-2 (read pages; OCR runs inside for scanned pages)."""
-    return extract_pdf_pages(pdf_bytes)
+@st.cache_data(show_spinner=False)
+def cached_page_count(pdf_bytes: bytes) -> int:
+    """Cheap page count only - no extraction, no OCR, no model load."""
+    import io
+
+    from pypdf import PdfReader
+
+    return len(PdfReader(io.BytesIO(pdf_bytes)).pages)
 
 
-@st.cache_data  # the slowest step: turning texts into search vectors
+@st.cache_data(show_spinner=False)
+def cached_extract_pages(pdf_bytes: bytes, enable_ocr: bool = True):
+    """Read every page, OCR-ing the scanned ones.
+
+    This is the automatic OCR pass: it runs once when a PDF is uploaded, so
+    the Edit tab can show real text and the Ask tab only has to build chunks
+    and embeddings. Results are cached per document copy, so reruns are free.
+    """
+    from src.pdf_loader import extract_pdf_pages
+
+    return extract_pdf_pages(pdf_bytes, enable_ocr=enable_ocr)
+
+
+@st.cache_data(show_spinner=False)
+def cached_chunk_pages(document_name: str, pages):
+    """Build searchable chunks once per document version."""
+    from src.chunking import chunk_pages
+
+    return chunk_pages(document_name, pages)
+
+
+@st.cache_data(show_spinner=False)  # the slowest step: texts -> vectors
 def cached_embed_chunks(chunks):
-    """Pipeline step 3 (MiniLM embeddings, CPU)."""
+    """MiniLM embeddings; the model loads only when the Ask tab needs it."""
+    from src.embeddings import embed_chunks
+
     return embed_chunks(chunks)
 
 
-@st.cache_data
+@st.cache_data(show_spinner=False)
 def cached_quality_report(pdf_bytes: bytes):
-    """Quality inspection runs once per document copy, on demand only."""
+    """Quality inspection runs on demand (its OCR measurement included)."""
+    from src.quality import quality_report
+
     return quality_report(pdf_bytes)
 
 
 @st.cache_data(show_spinner=False)
 def cached_scanned_font_estimate(pdf_bytes: bytes, page_number: int):
     """Estimate local font matches for one scanned page on demand."""
+    from src.pdf_font_estimation import estimate_scanned_page_fonts
+
     return estimate_scanned_page_fonts(pdf_bytes, page_number, top_n=8)
 
 
@@ -160,68 +175,122 @@ with tab_upload:
         st.info("Upload a PDF to get started. Then move to the Edit tab if "
                 "you want to change something, or straight to Ask.")
 
-# The pipeline powers all three tabs, so it runs OUTSIDE any tab container.
+# Text + OCR are read at upload (so the Edit tab shows what the AI sees).
+# Chunking, embeddings and the LLM run in the Ask tab, on the first question.
 pages = None
 chunks = None
 embedded_chunks = None
+pages_without_text: list[int] = []
 working_pdf = None
 is_edited = False
 
 if uploaded_file is not None:
     pdf_bytes = uploaded_file.read()
 
+    # Lazy imports: these pull in PyMuPDF / OCR / PDF-editing code. They load
+    # only once a file exists, keeping the initial page and empty-tab reruns
+    # light. torch is not among them - it loads on the first Ask.
+    from src.comment_canvas import comment_canvas
+    from src.drag_grid import drag_grid
+    from src.ocr import ocr_page, page_needs_ocr
+    from src.page_view import (
+        render_page_card,
+        render_page_with_boxes,
+        render_selectable_page_html,
+    )
+    from src.pdf_comments import (
+        add_pdf_comment,
+        delete_pdf_comment,
+        list_pdf_comments,
+        move_pdf_comment,
+        update_pdf_comment,
+    )
+    from src.pdf_editor import (
+        apply_page_order,
+        delete_pages,
+        insert_blank_page,
+        insert_pages_from,
+        move_page,
+        replace_text,
+        rotate_page,
+        save_text_layer,
+    )
+
     # --- Working copy bookkeeping (Stage 6, Feature B) ---------------------------
     # The UPLOADED bytes are never edited. Every edit happens on a separate
-    # "working copy" kept in session memory. The whole pipeline (text, chunks,
-    # search, Q&A, find) always reads from that working copy, so an edit flows
-    # into the AI automatically on the next page refresh.
+    # "working copy" kept in session memory. The pipeline always reads from
+    # that working copy, so an edit flows into the AI on the next question.
     if st.session_state.get("original_bytes") != pdf_bytes:
         st.session_state.original_bytes = pdf_bytes
         st.session_state.working_pdf = pdf_bytes
         # A different document invalidates any pending drag-grid order.
         st.session_state.pop("page_order", None)
+        # A new upload gets its automatic text + OCR read.
+        st.session_state.auto_read_done = False
+        st.session_state.pages_cache = None
+        st.session_state.pages_cache_source = None
+        st.session_state.pages_without_text_cache = []
+        # Drop any search index built for the previous document.
+        st.session_state.index_fingerprint = None
+        st.session_state.index_chunks = None
+        st.session_state.index_embedded = None
     # Fold a pending drag-grid reorder into the real working copy ONCE, on the
     # first full rerun after the rearrange (grid-only reruns skip this).
     _materialize_pending_page_order()
     working_pdf = st.session_state.working_pdf
     is_edited = working_pdf != pdf_bytes
-
-    try:
-        # Stage 5D (part a): visible, step-by-step preparation instead of a
-        # silent freeze. Each step is cached separately, so later reruns skip it.
-        with tab_upload:
-            with st.status("Preparing your document...", expanded=True) as prepare:
-                st.write("1/3 Reading every page (OCR starts on scanned pages)...")
-                pages = cached_extract_pages(working_pdf)
-                st.write(f"{len(pages)} pages read. Building searchable chunks...")
-                chunks = chunk_pages(uploaded_file.name, pages)
-                st.write(f"{len(chunks)} chunks created. Generating embeddings...")
-                embedded_chunks = cached_embed_chunks(chunks)
-                prepare.update(
-                    label="Document ready", state="complete", expanded=False
-                )
-
-    except ValueError as error:
-        st.error(f"Could not process this document: {error}")
-        st.stop()
+    doc_fingerprint = hashlib.md5(working_pdf).hexdigest()
 
     with tab_upload:
-        # --- Summary metrics ----------------------------------------------------
-        pages_without_text = [p.page_number for p in pages if not p.has_text]
+        # --- Automatic read at upload: text layer + OCR for scanned pages ---
+        # A brand-new upload is read (and OCR'd) straight away. After an edit
+        # the cached page text is dropped, because the edited bytes no longer
+        # match it; the Ask tab re-reads them on the next question, so editing
+        # itself never stalls on a full-document OCR pass.
+        if not st.session_state.get("auto_read_done"):
+            try:
+                with st.spinner(
+                    "Reading the document... OCR runs automatically on "
+                    "scanned pages."
+                ):
+                    pages = cached_extract_pages(working_pdf, enable_ocr=True)
+            except ValueError as error:
+                st.error(f"Could not read this PDF: {error}")
+                st.stop()
+            pages_without_text = [p.page_number for p in pages if not p.has_text]
+            st.session_state.pages_cache = pages
+            st.session_state.pages_cache_source = doc_fingerprint
+            st.session_state.pages_without_text_cache = pages_without_text
+            st.session_state.auto_read_done = True
+        elif st.session_state.get("pages_cache_source") == doc_fingerprint:
+            # Same document copy: reuse the text that is already in memory.
+            pages = st.session_state.get("pages_cache")
+            pages_without_text = st.session_state.get(
+                "pages_without_text_cache", []
+            )
+
+        if pages is not None:
+            upload_page_count = len(pages)
+        else:
+            try:
+                upload_page_count = cached_page_count(working_pdf)
+            except Exception as error:
+                st.error(f"Could not read this PDF: {error}")
+                st.stop()
 
         col1, col2, col3, col4 = st.columns(4)
-        col1.metric("File", uploaded_file.name + (" (edited copy)" if is_edited else ""))
-        col2.metric("Pages", len(pages))
-        col3.metric("Searchable chunks", len(embedded_chunks))
-        col4.metric("Text characters", sum(len(p.text) for p in pages))
-
-        if not embedded_chunks:
-            st.warning(
-                "No native text layer was found. This document is (at least "
-                "partly) a scan. Scanned pages are read via OCR automatically - "
-                "run the quality check in the Edit tab to see how well."
-            )
-        elif pages_without_text:
+        col1.metric(
+            "File", uploaded_file.name + (" (edited copy)" if is_edited else "")
+        )
+        col2.metric("Pages", upload_page_count)
+        col3.metric("Size", f"{len(working_pdf) / 1_000_000:.2f} MB")
+        col4.metric("Search index", "Built on first question")
+        st.caption(
+            "Pages are read at upload; scanned pages are OCR'd automatically. "
+            "Chunking, embeddings and the AI answer run in the Ask tab, on the "
+            "first question."
+        )
+        if pages_without_text:
             st.caption(f"Pages without extractable text: {pages_without_text}")
 
 # --- Tab 2: Edit PDF (Stage 6 workspace + Stage 5D quality check) -------------
@@ -229,7 +298,7 @@ with tab_edit:
     if uploaded_file is None:
         st.info("Upload a PDF in the Upload tab first.")
     else:
-        page_count_total = max(len(pages), 1)
+        page_count_total = max(cached_page_count(working_pdf), 1)
         st.session_state["page_count_total"] = page_count_total
 
         # --- Preview grid: the whole tab = preview cards + tools ---------------
@@ -1145,12 +1214,11 @@ with tab_edit:
 with tab_ask:
     if uploaded_file is None:
         st.info("Upload a PDF in the Upload tab first.")
-    elif not embedded_chunks:
-        st.warning(
-            "Nothing is searchable yet - check the Edit tab's quality report. "
-            "Scanned pages may still have been read via OCR."
-        )
     else:
+        st.caption(
+            "Page text and OCR are read at upload. Chunks and embeddings are "
+            "built on your first question, then cached for this document."
+        )
         if pages_without_text:
             st.caption(f"Pages without extractable text: {pages_without_text}")
 
@@ -1194,6 +1262,20 @@ with tab_ask:
             if not question.strip():
                 st.warning("Please type a question first.")
             else:
+                import time
+
+                # Restore the index built for this exact document copy, so a
+                # second question skips chunking and embeddings entirely.
+                if (
+                    embedded_chunks is None
+                    and st.session_state.get("index_fingerprint")
+                    == doc_fingerprint
+                ):
+                    chunks = st.session_state.get("index_chunks")
+                    embedded_chunks = st.session_state.get("index_embedded")
+
+                started = time.perf_counter()
+
                 if engine.startswith("Bring"):
                     try:
                         ask_fn = ask_openai_compatible(
@@ -1207,24 +1289,107 @@ with tab_ask:
                 else:
                     ask_fn = ask_ollama
 
-                with st.spinner("Searching the document and thinking..."):
+                # Live, step-by-step progress for the whole answer pipeline.
+                with st.status(
+                    "Answering your question...", expanded=True
+                ) as status:
+                    # --- Step 1: search index (first question only) ---------
+                    if embedded_chunks is None:
+                        status.write("Step 1 — Building the search index...")
+                        step_started = time.perf_counter()
+                        if pages is None:
+                            status.write(
+                                "   Reading the page text (OCR for scans)..."
+                            )
+                            pages = cached_extract_pages(
+                                working_pdf, enable_ocr=True
+                            )
+                            pages_without_text = [
+                                p.page_number for p in pages if not p.has_text
+                            ]
+                            st.session_state.pages_cache = pages
+                            st.session_state.pages_cache_source = doc_fingerprint
+                            st.session_state.pages_without_text_cache = (
+                                pages_without_text
+                            )
+                        chunks = cached_chunk_pages(uploaded_file.name, pages)
+                        status.write(f"   {len(chunks)} chunks built.")
+                        embedded_chunks = cached_embed_chunks(chunks)
+                        status.write(
+                            f"   {len(embedded_chunks)} vectors embedded "
+                            f"({time.perf_counter() - step_started:.1f}s)."
+                        )
+                        st.session_state.index_fingerprint = doc_fingerprint
+                        st.session_state.index_chunks = chunks
+                        st.session_state.index_embedded = embedded_chunks
+                    else:
+                        status.write("Step 1 — Search index ready (cached).")
+
+                    if not embedded_chunks:
+                        status.update(
+                            label="No searchable text in this document",
+                            state="error",
+                        )
+                        st.warning(
+                            "This document has no searchable text, even after "
+                            "OCR. The pages may be blank or unreadable - check "
+                            "the Edit tab's quality report."
+                        )
+                        st.stop()
+
+                    # --- Steps 2-4: retrieval, model, verification ----------
+                    from src.qa import answer_question
+
+                    last_mark = [time.perf_counter()]
+
+                    def report(message: str) -> None:
+                        """Show one live stage with the time it just took."""
+                        now = time.perf_counter()
+                        status.write(f"• {message}  ({now - last_mark[0]:.1f}s)")
+                        last_mark[0] = now
+
+                    status.write(
+                        "Step 2 — Retrieval, model answer and verification:"
+                    )
                     try:
                         bundle = answer_question(
-                            question, embedded_chunks, ask=ask_fn
+                            question,
+                            embedded_chunks,
+                            ask=ask_fn,
+                            progress=report,
                         )
                     except RuntimeError as server_error:
-                        # ollama/BYOK connection problems carry friendly
-                        # messages already.
+                        status.update(
+                            label="Model connection problem",
+                            state="error",
+                        )
                         st.error(f"Model problem: {server_error}")
                         st.stop()
+
+                    status.update(
+                        label=(
+                            "Answer ready"
+                            if not bundle.not_found
+                            else "No verified answer"
+                        ),
+                        state="complete" if not bundle.not_found else "error",
+                    )
+
+                st.caption(
+                    f"⏱ Total time for this question: "
+                    f"{time.perf_counter() - started:.1f}s"
+                )
 
                 if bundle.not_found:
                     hint = REASON_HELP.get(bundle.reason, "")
                     st.warning(f"**{bundle.answer}**\n\nReason: {hint}")
 
                     # Stage 5D (part c): SHOW why it was refused instead of
-                    # leaving the user guessing. Closest passages + scores.
-                    closest = search_chunks(question, embedded_chunks, top_k=3)
+                    # leaving the user guessing. The retrieval results come
+                    # with the bundle, so this does NOT search a second time.
+                    from src.qa import DEFAULT_MIN_SCORE
+
+                    closest = bundle.nearest[:3]
                     if closest and bundle.reason == "low_relevance":
                         st.info(
                             f"The best-matching passage scored "
@@ -1281,6 +1446,8 @@ with tab_ask:
             if not find_query.strip():
                 st.warning("Please type a word or phrase to search for.")
             else:
+                from src.document_search import find_word
+
                 with st.spinner("Searching every page (scanned pages go through OCR)..."):
                     try:
                         found = find_word(working_pdf, find_query)
@@ -1332,11 +1499,20 @@ with tab_ask:
 
         # --- Page-by-page text preview (kept from Stage 2) ------------------------
         with st.expander("🗂 Document text, page by page"):
-            for page in pages:
-                if page.has_text:
-                    st.markdown(
-                        f"**Page {page.page_number}** — {len(page.text)} characters"
-                    )
-                    st.text(page.text)
-                else:
-                    st.markdown(f"*Page {page.page_number}: no extractable text*")
+            if pages is None:
+                st.info(
+                    "The edited copy is re-read on your first question, so the "
+                    "text preview appears then."
+                )
+            else:
+                for page in pages:
+                    if page.has_text:
+                        st.markdown(
+                            f"**Page {page.page_number}** — "
+                            f"{len(page.text)} characters"
+                        )
+                        st.text(page.text)
+                    else:
+                        st.markdown(
+                            f"*Page {page.page_number}: no extractable text*"
+                        )

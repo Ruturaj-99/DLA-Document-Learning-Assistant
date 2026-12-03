@@ -87,6 +87,11 @@ def _auth_headers() -> dict[str, str]:
 # Ollama's default is temperature 0.8; 0 makes technical extraction stable.
 EXTRACTION_OPTIONS = {"temperature": 0}
 
+# Keep the model loaded between questions. Without this, Ollama unloads an
+# idle CPU model, so the NEXT question pays a cold model load (seconds) even
+# though our index is already cached. This changes latency only, never text.
+KEEP_ALIVE = "30m"
+
 
 def ask_ollama(
     question: str,
@@ -127,6 +132,7 @@ def ask_ollama(
         "model": model,
         "messages": [{"role": "user", "content": content}],
         "stream": False,  # we want one complete answer, not streamed pieces
+        "keep_alive": KEEP_ALIVE,  # avoid a cold model load on the next question
         "options": dict(EXTRACTION_OPTIONS),
     }
 
