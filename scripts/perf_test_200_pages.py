@@ -1,15 +1,3 @@
-"""Performance benchmark: a SYNTHETIC 200-page PDF through the whole pipeline.
-
-This is a tool, not a test and not a demo: all page content is generated
-here (repeating placeholder sentences), so no "real document" is claimed.
-
-Run from the project root with:
-    .venv\\Scripts\\python scripts/perf_test_200_pages.py
-
-It reports the real time for each stage:
-    PDF extraction -> chunking -> embedding -> one semantic search -> one RAG answer
-"""
-
 import json
 import sys
 import time

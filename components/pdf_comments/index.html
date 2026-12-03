@@ -10,10 +10,7 @@
     background: transparent;
   }
   body { box-sizing: border-box; }
-  /* NOTE: never add `container-type` to #page. Inline-size containment makes
-     `width: fit-content` resolve against a box with no contents, so #page and
-     the page image inside it collapse to 0px wide and the canvas becomes
-     unclickable. There are no @container queries in this file. */
+
   #page {
     position: relative;
     width: fit-content;
@@ -26,10 +23,7 @@
     width: auto;
     height: auto;
     max-width: 100%;
-    /* This component reports its own height via streamlit:setFrameHeight, so
-       `vh` here resolves against that self-reported height and collapses to
-       ~0 on first layout: the image never grows, the iframe stays ~36px tall
-       and nothing on the page can be clicked. Cap it in pixels instead. */
+    
     max-height: 1100px;
     margin: 0 auto;
   }
@@ -67,9 +61,7 @@
     box-sizing: border-box;
   }
   .marker:active { cursor: grabbing; }
-  /* Small per-comment toolbar pinned to the top-right corner of each placed
-     comment: ✏️ edits its text, 🗑 deletes it. Actions sit above the box so
-     they read even on a highlighted comment. */
+  
   .marker-actions {
     position: absolute;
     top: -9px;
@@ -89,9 +81,7 @@
     box-shadow: 0 1px 2px rgba(0, 0, 0, 0.25);
   }
   .marker-actions button:hover { background: #f2f2f2; }
-  /* Floating pencil button that opens the comment box (click handler in the
-     script below). z-index keeps it above the marker/drop overlays so the
-     tap is never swallowed. */
+  
   #pencil {
     position: absolute;
     top: 10px;

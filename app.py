@@ -1,7 +1,4 @@
 """AI Document Learning Assistant - entry point.
-
-Stage 7A: the app now has the three-tab structure the user asked for:
-
     1. Upload     - PDF upload + step-by-step preparation + document metrics
     2. Edit PDF   - the editing workspace (replace / delete / rotate; add
                     page, merge and "OCR & save as editable text" come in
@@ -9,11 +6,6 @@ Stage 7A: the app now has the three-tab structure the user asked for:
     3. Ask        - the RAG: question answering with citations, plus
                     find-in-document with real page-image highlighting
 
-Pipeline: upload -> read every page and OCR the scanned ones (Stages 2/5).
-Then, on the first question: chunk with positions (Stage 3A) -> embed with
-MiniLM (Stage 3B) -> semantic search (Stage 3C) -> grounded answer with
-citations (Stage 4C) via local Ollama (Step 4B) or BYOK. Edits happen on a
-working copy and the AI re-reads it on the next question.
 
 Run with:  streamlit run app.py
 """

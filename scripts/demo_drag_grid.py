@@ -1,15 +1,8 @@
-"""Throwaway visual test for the drag_grid component (port 8502 only).
-
-Builds a synthetic 6-page PDF (no upload needed) and mirrors the app logic:
-click = select, drag = reorder. Shows the last event received by Python.
-"""
-
 import sys
 from pathlib import Path
 
 import streamlit as st
 
-# Bootstrap: the demo lives in scripts/, so put the project root on the path.
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from src.drag_grid import drag_grid

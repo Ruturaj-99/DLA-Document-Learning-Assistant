@@ -62,9 +62,9 @@ from dataclasses import dataclass
 
 from src.pdf_loader import PageContent
 
-# Sensible defaults; can be overridden per call for different document types.
-DEFAULT_CHUNK_SIZE = 1200  # characters per chunk
-DEFAULT_OVERLAP = 150  # characters repeated between neighboring chunks
+
+DEFAULT_CHUNK_SIZE = 1200 
+DEFAULT_OVERLAP = 150  
 
 # --- Section heading detection -----------------------------------------------
 # Conservative on purpose: it is far better to MISS a heading (chunk gets
@@ -221,6 +221,11 @@ def _semantic_blocks(
         blocks.append((cur_start, cur_end, cur_kind))
     if not blocks:
         return []
+    
+    if chunk_size < 1:
+        raise ValueError("chunk_size must be at least 1 character.")
+    if not 0 <= overlap < chunk_size:
+        raise ValueError("overlap must satisfy 0 <= overlap < chunk_size.")
 
     # Tile: leading blanks join the first block, blank runs between
     # blocks join the preceding one, trailing text joins the last.
