@@ -1,16 +1,3 @@
-"""The synthetic evaluation document for the RAG evaluation framework.
-
-A 10-page "AX-40 field service handbook", built entirely in code the same
-way tests/test_pdf_loader_ocr.py builds its fake scan pages. Every page
-covers one section and is packed with concrete, uniquely identifiable
-facts (part numbers, temperatures, durations, torques) so that questions
-have exactly one verifiable gold passage.
-
-The text below is the single source of truth: questions.py quotes
-snippets from it verbatim, so treat it as frozen once the dataset is
-written (edit questions, not this text).
-"""
-
 import pymupdf
 
 # 1-based page number -> full page text.
