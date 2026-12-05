@@ -1,25 +1,3 @@
-"""Metrics for the RAG evaluation.
-
-All metrics are computed from the same objects the app really produces:
-retrieval.SearchResult lists and qa.AnswerBundle instances.
-
-Retrieval metrics (answerable questions):
-    hit@k           - a chunk matching the gold page AND containing the
-                      gold snippet appears within the first k results.
-    mrr             - mean reciprocal rank of the first gold chunk.
-    context_coverage- every gold snippet is present in the retrieved
-                      context (what the LLM would actually have seen).
-
-Behaviour metrics (via qa.answer_question with a scripted oracle):
-    gate_accepted   - retrieval passed the score gate (LLM was called).
-    correct_rejection- for unanswerable questions: the pipeline returned
-                      "not found" instead of inventing an answer.
-    citation_valid  - every returned source round-trips its provenance:
-                      page_text[start_char:end_char] == source.text.
-    answer_supported- every gold snippet is contained in at least one
-                      returned source (the citations carry the evidence).
-"""
-
 from __future__ import annotations
 
 from dataclasses import dataclass, field
